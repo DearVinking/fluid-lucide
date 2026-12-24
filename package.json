@@ -1,6 +1,6 @@
 {
   "name": "fluid-lucide",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Fluid SVG transition engine for Lucide icons, with zero runtime dependencies and a React component.",
   "license": "MIT",
   "author": "VinkingMeow",
