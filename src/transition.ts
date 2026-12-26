@@ -209,16 +209,22 @@ function penStrokes(
         ];
         return color ? tint([node], color) : [node];
       }
+      const start = anchor * (1 - length);
+      const path = stroke.sliceCurve
+        ? { d: stroke.sliceCurve(start, start + length) }
+        : {
+            d: stroke.d,
+            pathLength: 1,
+            strokeDasharray: `${length} 1`,
+            strokeDashoffset: -start,
+          };
       return [
         [
           "path",
           {
-            d: stroke.d,
+            ...path,
             opacity: Math.min(1, length * 10),
-            pathLength: 1,
             stroke: color,
-            strokeDasharray: `${length} 1`,
-            strokeDashoffset: -anchor * (1 - length),
             transform,
           },
         ],
@@ -231,6 +237,8 @@ function penStrokes(
 type Pen = ReturnType<typeof penStrokes>[number];
 
 function trimContour({ base, spans }: Contour, slash: Pen | undefined) {
+  let firstTrim = slash ? 1 : 0;
+
   function edge(full: number, trimmed: number) {
     if (!slash) return (amount: number) => mix(full, trimmed, amount);
     const { anchor, stroke } = slash;
@@ -242,8 +250,10 @@ function trimContour({ base, spans }: Contour, slash: Pen | undefined) {
       ((point.x - start.x) * (end.x - start.x) +
         (point.y - start.y) * (end.y - start.y)) /
       stroke.length ** 2;
+    const delay = Math.max(0, position - 0.12);
+    firstTrim = Math.min(firstTrim, delay);
     return (amount: number) =>
-      mix(full, trimmed, ease((amount - position + 0.12) / 0.2));
+      mix(full, trimmed, ease((amount - delay) / 0.2));
   }
   const ranges = spans.map(([left, right], i) => {
     const inset = Math.min(0.6 / base.length, (right - left) / 3);
@@ -258,7 +268,21 @@ function trimContour({ base, spans }: Contour, slash: Pen | undefined) {
     return { end, start };
   });
   return (amount: number): IconElement => {
+    if (amount <= firstTrim) return base.node;
     const offset = ranges[0].start(amount);
+    if (base.sliceCurve) {
+      let d = "";
+      let left = offset;
+      for (let i = 1; i < ranges.length; i++) {
+        const right = ranges[i - 1].end(amount);
+        const next = ranges[i].start(amount);
+        if (next <= right) continue;
+        d += base.sliceCurve(left, right);
+        left = next;
+      }
+      d += base.sliceCurve(left, ranges[ranges.length - 1].end(amount));
+      return ["path", { d }];
+    }
     let dasharray = "";
     for (let i = 0; i < ranges.length; i++) {
       const startVal = i === 0 ? offset : ranges[i].start(amount);
@@ -288,11 +312,9 @@ function contourMotion(
 ): Tween {
   const slash = pens.find(({ stroke }) => stroke.slash);
   const clips = contours.map((contour) => trimContour(contour, slash));
-  const original = contours.map(({ base }) => base.node);
   return (t) => {
     const amount = slash ? slash.amount(t) : easeInOut(cutting ? t : 1 - t);
-    const overlay =
-      amount < 0.04 ? original : clips.map((clip) => clip(amount));
+    const overlay = clips.map((clip) => clip(amount));
     const nodes = [
       ...layer(retained, ease(amount / 0.3)),
       ...layer(overlay, ease((1 - amount) / 0.35)),

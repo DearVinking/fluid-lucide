@@ -26,6 +26,7 @@ export interface Stroke {
   node: IconElement;
   points: Point[];
   slash: boolean;
+  sliceCurve?: ParsedPath["sliceCurve"];
   straight: boolean;
 }
 
@@ -145,6 +146,7 @@ function measureElement(node: IconElement): Stroke[] {
       node: parts.length === 1 ? node : ["path", { d }],
       points,
       slash: straight && length > 27,
+      sliceCurve: parsed.sliceCurve,
       straight,
     };
   });

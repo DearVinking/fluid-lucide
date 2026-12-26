@@ -57,6 +57,7 @@ type Segment = LineSegment | CubicSegment | QuadSegment | ArcSegment;
 export interface ParsedPath {
   readonly length: number;
   pointAt(distance: number): PathPoint;
+  sliceCurve?: (start: number, end: number) => string;
 }
 
 const LUT_STEPS = 32;
@@ -276,17 +277,20 @@ function makeArc(
   };
 }
 
-function pointOnSegment(seg: Segment, distance: number): PathPoint {
+function parameterAt(seg: Segment, distance: number): number {
+  if (seg.type !== "L") return lookupT(seg.lut, distance);
+  return seg.length > 0 ? distance / seg.length : 0;
+}
+
+function segmentPoint(seg: Segment, t: number): PathPoint {
   switch (seg.type) {
     case "L": {
-      const t = seg.length > 0 ? distance / seg.length : 0;
       return {
         x: seg.x0 + (seg.x1 - seg.x0) * t,
         y: seg.y0 + (seg.y1 - seg.y0) * t,
       };
     }
     case "C": {
-      const t = lookupT(seg.lut, distance);
       return cubicPoint(
         seg.x0,
         seg.y0,
@@ -300,11 +304,9 @@ function pointOnSegment(seg: Segment, distance: number): PathPoint {
       );
     }
     case "Q": {
-      const t = lookupT(seg.lut, distance);
       return quadPoint(seg.x0, seg.y0, seg.x1, seg.y1, seg.x2, seg.y2, t);
     }
     case "A": {
-      const t = lookupT(seg.lut, distance);
       return arcPoint(
         seg.cx,
         seg.cy,
@@ -318,6 +320,39 @@ function pointOnSegment(seg: Segment, distance: number): PathPoint {
       );
     }
   }
+}
+
+function controlPoint(
+  seg: CubicSegment | QuadSegment,
+  point: PathPoint,
+  t: number,
+  interval: number,
+): string {
+  const u = 1 - t;
+  let dx = u * (seg.x1 - seg.x0) + t * (seg.x2 - seg.x1);
+  let dy = u * (seg.y1 - seg.y0) + t * (seg.y2 - seg.y1);
+  if (seg.type === "C") {
+    dx = u * dx + t * (u * (seg.x2 - seg.x1) + t * (seg.x3 - seg.x2));
+    dy = u * dy + t * (u * (seg.y2 - seg.y1) + t * (seg.y3 - seg.y2));
+  }
+  return `${point.x + interval * dx} ${point.y + interval * dy}`;
+}
+
+function segmentCommand(seg: Segment, start: number, end: number): string {
+  const last = segmentPoint(seg, end);
+  const to = `${last.x} ${last.y}`;
+  if (seg.type === "L") return `L${to}`;
+  if (seg.type === "A") {
+    const angle = (Math.atan2(seg.sinPhi, seg.cosPhi) * 180) / Math.PI;
+    const largeArc = Math.abs(seg.dTheta * (end - start)) > Math.PI ? 1 : 0;
+    const sweep = seg.dTheta > 0 ? 1 : 0;
+    return `A${seg.rx} ${seg.ry} ${angle} ${largeArc} ${sweep} ${to}`;
+  }
+  const first = segmentPoint(seg, start);
+  const c1 = controlPoint(seg, first, start, end - start);
+  if (seg.type === "Q") return `Q${c1} ${to}`;
+  const c2 = controlPoint(seg, last, end, start - end);
+  return `C${c1} ${c2} ${to}`;
 }
 
 export function parseSvgPath(d: string): ParsedPath {
@@ -473,14 +508,34 @@ export function parseSvgPath(d: string): ParsedPath {
   }
   const totalLength = cumulative[segments.length];
 
+  function sliceCurve(start: number, end: number): string {
+    const from = start * totalLength;
+    const to = end * totalLength;
+    let d = "";
+    for (let i = 0; i < segments.length && cumulative[i] < to; i++) {
+      const seg = segments[i];
+      if (!seg.length || cumulative[i + 1] <= from) continue;
+      const left =
+        from <= cumulative[i] ? 0 : parameterAt(seg, from - cumulative[i]);
+      const right =
+        to >= cumulative[i + 1] ? 1 : parameterAt(seg, to - cumulative[i]);
+      if (!d) {
+        const point = segmentPoint(seg, left);
+        d = `M${point.x} ${point.y}`;
+      }
+      d += segmentCommand(seg, left, right);
+    }
+    return d;
+  }
+
   return {
     length: totalLength,
+    sliceCurve: segments.some((s) => s.type !== "L") ? sliceCurve : undefined,
     pointAt(distance: number): PathPoint {
       if (segments.length === 0) return { x: startX, y: startY };
-      if (distance <= 0) return pointOnSegment(segments[0], 0);
+      if (distance <= 0) return segmentPoint(segments[0], 0);
       if (distance >= totalLength) {
-        const last = segments[segments.length - 1];
-        return pointOnSegment(last, last.length);
+        return segmentPoint(segments[segments.length - 1], 1);
       }
       let lo = 0;
       let hi = segments.length - 1;
@@ -489,7 +544,8 @@ export function parseSvgPath(d: string): ParsedPath {
         if (cumulative[mid + 1] < distance) lo = mid + 1;
         else hi = mid;
       }
-      return pointOnSegment(segments[lo], distance - cumulative[lo]);
+      const seg = segments[lo];
+      return segmentPoint(seg, parameterAt(seg, distance - cumulative[lo]));
     },
   };
 }
