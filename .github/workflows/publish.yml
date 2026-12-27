@@ -1,4 +1,4 @@
-name: Publish to npm
+name: Publish to npm and GitHub Releases
 
 on:
   push:
@@ -22,3 +22,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build && pnpm typecheck && pnpm check:pkg
       - run: pnpm publish --provenance --access public --no-git-checks
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG_NAME" \
+            --verify-tag \
+            --title "$TAG_NAME" \
+            --generate-notes
